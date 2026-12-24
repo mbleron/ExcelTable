@@ -25,6 +25,10 @@ prompt Creating package ExcelTypes ...
 @@ExcelCommons/plsql/ExcelTypes.pks
 @@ExcelCommons/plsql/ExcelTypes.pkb
 
+prompt Creating package ExcelFmla ...
+@@ExcelCommons/plsql/ExcelFmla.pks
+@@ExcelCommons/plsql/ExcelFmla.pkb
+
 prompt Creating package XUTL_XLS ...
 @@ExcelCommons/plsql/xutl_xls.pks
 @@ExcelCommons/plsql/xutl_xls.pkb

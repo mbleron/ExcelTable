@@ -12,6 +12,9 @@ create or replace package body ExcelTable is
   T_STRING               constant binary_integer := 42;
   T_IDENT                constant binary_integer := 43;
   T_COLON                constant binary_integer := 46; -- :
+  T_OTHER                constant binary_integer := 0;
+  T_SPACE                constant binary_integer := 1;
+  T_DOT                  constant binary_integer := 45;
   
   -- parser flags
   PARSE_METADATA         constant binary_integer := 1;
@@ -1579,6 +1582,338 @@ create or replace package body ExcelTable is
   
   end;
 
+  function validate_errlog (str  in varchar2)
+  return varchar2
+  is
+    type tokenList_t is table of token_t;
+  
+    inSingleLineComment    boolean := false;
+    inMultilineComment     boolean := false;
+    inQuotedIdentifier     boolean := false;
+    inStringLiteral        boolean := false;
+    inQStringLiteral       boolean := false;
+    qStringStartDelimiter  varchar2(1 char);
+    qStringEndDelimiter    varchar2(1 char);
+
+    c             varchar2(1 char);
+    p             pls_integer := 0;    
+    token         token_t;
+    tokenList     tokenList_t := tokenList_t();
+    tokenIdx      pls_integer;
+    tokenValue    varchar2(4000);
+    exprStartIdx  pls_integer;
+    exprEndIdx    pls_integer;
+    
+    tableQName    varchar2(261);
+    rejectLimit   integer;
+    
+    expr          varchar2(32767);
+    output        varchar2(32767);
+    
+    err_0907  exception; pragma exception_init (err_0907, -0907);
+    err_0936  exception; pragma exception_init (err_0936, -0936);
+    err_1740  exception; pragma exception_init (err_1740, -1740);
+    err_1742  exception; pragma exception_init (err_1742, -1742);
+    err_1756  exception; pragma exception_init (err_1756, -1756);
+    
+    procedure newToken (p_type in pls_integer)
+    is
+    begin
+      tokenList.extend;
+      tokenIdx := tokenList.last;
+      tokenList(tokenIdx).type := p_type;
+      tokenList(tokenIdx).pos := p;
+    end;
+    
+    procedure get is
+    begin
+      p := p+1;
+      c := substr(str, p, 1);
+    end;
+
+    procedure put (p_type in pls_integer, p_char in varchar2 default null) is
+    begin
+      if tokenIdx is null or tokenList(tokenIdx).type != p_type
+      then
+        newToken(p_type);
+      end if;
+      if p_char is not null then
+        tokenList(tokenIdx).strval := tokenList(tokenIdx).strval || p_char;
+      elsif c is not null then
+        tokenList(tokenIdx).strval := tokenList(tokenIdx).strval || c;
+      end if;
+    end;
+    
+    function peek (p_offset in pls_integer default 1) return varchar2 is
+    begin
+      return substr(str, p+p_offset, 1);
+    end;
+    
+    function eof return boolean is
+    begin
+      return (p > length(str));
+    end;
+    
+    procedure nextToken is
+    begin
+      if tokenIdx < tokenList.last then
+        tokenIdx := tokenIdx + 1;
+        token := tokenList(tokenIdx);
+      else
+        token := null;
+        token.type := -1; -- T_EOF
+        token.strval := '<EOF>';
+        token.pos := length(str) + 1;
+      end if;
+    end;
+    
+    procedure skipWhitespace is
+    begin
+      if token.type = 1 then
+        nextToken;
+      end if;
+    end;
+
+    function accept (p_type in pls_integer, p_val in varchar2 default null, p_ignoreCase in boolean default true) return boolean is
+    begin
+      skipWhitespace;
+      if token.type = p_type 
+        and ( p_val is null 
+              or token.strval = p_val
+              or ( p_ignoreCase and upper(token.strval) = upper(p_val) ) )
+      then
+        tokenValue := token.strval;
+        nextToken;
+        skipWhitespace;
+        return true;
+      else
+        return false;
+      end if;
+    end;
+    
+    procedure expect (p_type in pls_integer, p_val in varchar2 default null, p_ignoreCase in boolean default true) is
+    begin
+      if not accept(p_type, p_val, p_ignoreCase) then
+        error(UNEXPECTED_INSTEAD_OF, token.pos, token.strval, p_val);
+      end if;
+    end;
+    
+    procedure validateExpr is
+      c  integer;
+    begin
+      c := dbms_sql.open_cursor;
+      dbms_sql.parse(c, 'SELECT '||expr||' FROM DUAL', dbms_sql.native);
+      dbms_sql.close_cursor(c);
+    exception
+      when others then
+        if dbms_sql.is_open(c) then
+          dbms_sql.close_cursor(c);
+        end if;
+        error('Invalid tag expression' || chr(10) || sqlerrm);
+    end;
+    
+  begin
+    
+    get;
+    loop
+      exit when eof;
+      
+      if inSingleLineComment then
+        
+        if c = chr(10) then
+          inSingleLineComment := false;
+          put(T_SPACE, ' ');
+        end if;
+        
+      elsif inMultilineComment then
+        
+        if c = '*' then
+          get;
+          if c = '/' then
+            inMultilineComment := false;
+          end if;
+        end if;
+      
+      elsif inStringLiteral then
+        
+        put(T_STRING);
+        if c = '''' then
+          if peek = '''' then
+            get;
+            put(T_STRING);
+          else
+            inStringLiteral := false;
+          end if;
+        end if;
+      
+      elsif inQStringLiteral then
+
+        put(T_STRING);
+        if c = qStringEndDelimiter then
+          get;
+          put(T_STRING);
+          if c = '''' then
+            inQStringLiteral := false;
+          end if;
+        end if;  
+      
+      elsif inQuotedIdentifier then
+        
+        put(T_IDENT);
+        if c = '"' then
+          inQuotedIdentifier := false;
+        end if;
+      
+      elsif c = '''' then
+        put(T_STRING);
+        inStringLiteral := true;
+
+      elsif c = '"' then
+        put(T_IDENT);
+        inQuotedIdentifier := true;
+        
+      elsif c in ('q','Q') then
+        if peek = '''' then
+          put(T_STRING); -- q
+          get; 
+          put(T_STRING); -- '
+          get;
+          put(T_STRING);
+          inQStringLiteral := true;
+          qStringStartDelimiter := c;
+          qStringEndDelimiter := case c 
+                                 when '(' then ')'
+                                 when '{' then '}'
+                                 when '[' then ']'
+                                 when '<' then '>'
+                                 else qStringStartDelimiter
+                                 end;
+        else
+          put(T_NAME);
+        end if;
+
+        
+      elsif c = '-' then
+        if peek = '-' then
+          get;
+          inSingleLineComment := true;
+        else
+          put(T_OTHER);
+        end if;
+        
+      elsif c = '/' then
+        if peek = '*' then
+          get;
+          inMultilineComment := true;
+        else
+          put(T_OTHER);
+        end if;
+        
+      else
+        
+        if c between 'a' and 'z' or c between 'A' and 'Z' 
+          or c in ('_','$','#')  
+        then
+          put(T_NAME);
+        elsif c between '0' and '9' then
+          put(T_INT);    
+        elsif c = '.' then
+          put(T_DOT);
+        elsif c = '(' then
+          put(T_LEFT);
+        elsif c = ')' then
+          put(T_RIGHT);
+        elsif c in (chr(32), chr(9), chr(10), chr(13)) then
+          put(T_SPACE);
+        else
+          put(T_OTHER);
+        end if;
+        
+      end if;
+      
+      get;
+    
+    end loop;
+    
+    if inStringLiteral or inQStringLiteral
+    then
+      raise err_1756;
+    elsif inQuotedIdentifier then
+      raise err_1740;
+    elsif inMultilineComment then
+      raise err_1742;
+    end if;
+        
+    tokenIdx := 0;
+    nextToken;
+    expect(T_NAME, 'LOG');
+    expect(T_NAME, 'ERRORS');
+    if accept(T_NAME, 'INTO') then
+      if accept(T_NAME) or accept(T_IDENT) then 
+        tableQName := dbms_assert.ENQUOTE_NAME(tokenValue);
+      else
+        error(UNEXPECTED_SYMBOL, token.pos, token.strval);
+      end if;
+      if accept(T_DOT) then   
+        if accept(T_NAME) or accept(T_IDENT) then 
+          tableQName := tableQName || '.' || dbms_assert.ENQUOTE_NAME(tokenValue);
+        else
+          error(UNEXPECTED_SYMBOL, token.pos, token.strval);
+        end if;      
+      end if;
+      tableQName := dbms_assert.SQL_OBJECT_NAME(tableQName);
+    end if;
+    
+    if accept(T_LEFT) then
+      -- finding the rightmost right parenthesis, if any
+      exprStartIdx := tokenIdx;
+      for i in reverse exprStartIdx .. tokenList.last loop
+        if tokenList(i).type = T_RIGHT then
+          exprEndIdx := i;
+          exit;
+        end if;
+      end loop;
+
+      if exprEndIdx is null then
+        raise err_0907;
+      end if;
+      if exprEndIdx > exprStartIdx then
+        for i in exprStartIdx .. exprEndIdx - 1 loop
+          expr := expr || tokenList(i).strval;
+        end loop;
+        validateExpr;
+        tokenIdx := exprEndIdx;
+        nextToken;
+      else
+        raise err_0936;
+      end if;
+    
+    end if;
+    
+    if accept(T_NAME, 'REJECT') then
+      expect(T_NAME, 'LIMIT');
+      if accept(T_NAME, 'UNLIMITED') then
+        rejectLimit := -1;
+      elsif accept(T_INT) then
+        rejectLimit := to_number(tokenValue);
+      else
+        error(UNEXPECTED_SYMBOL, token.pos, token.strval);
+      end if;
+    end if;
+    
+    expect(-1, '<EOF>');
+    
+    output := 'LOG ERRORS' ||
+              case when tableQName is not null then ' INTO ' || tableQName end ||
+              case when expr is not null then ' (' || trim(expr) || ')' end ||
+              case when rejectLimit is not null then ' REJECT LIMIT ' ||
+                  case when rejectLimit = -1 then 'UNLIMITED' else to_char(rejectLimit) end
+                    end;
+            
+    return output;
+    
+  end;
+  
 
   function filterSheetList (
     documentSheetList  in ExcelTableSheetList
@@ -4681,7 +5016,7 @@ where t.id = :1
   return varchar2
   is
     query  varchar2(32767) := 
-    'SELECT * FROM TABLE(EXCELTABLE.GETROWS(:1,$$SHEETFILTER,$$COLS,''$$RANGE'',:2,:3))';
+    'SELECT * FROM TABLE(EXCELTABLE.GETROWS(:1,$$SHEETFILTER,$$COLS,$$RANGE,:2,:3))';
     
     sheetFilterType  varchar2(257) := p_sheetFilter.GetTypeName();
     sheetFilterText  varchar2(32767);
@@ -4721,7 +5056,7 @@ where t.id = :1
   
     query := replace(query, '$$SHEETFILTER', sheetFilterText);
     query := replace(query, '$$COLS', to_string_literal(p_cols));
-    query := replace(query, '$$RANGE', p_range);
+    query := replace(query, '$$RANGE', to_string_literal(p_range));
     
     debug(query);
     
@@ -4808,7 +5143,6 @@ where t.id = :1
     ' WHEN NOT MATCHED THEN INSERT ($$LIST) VALUES ($$QLIST)';
     DELETE_STMT  constant varchar2(32767) := 'DELETE $$TABLE WHERE ($$LIST) IN ($$QUERY)';
        
-    --query                varchar2(32767) := 'SELECT $$HINT$$LIST FROM TABLE(EXCELTABLE.GETROWS(NULL,'''',''$$COLS'',''$$RANGE'',NULL,''''))';
     query                varchar2(32767) := 'SELECT $$HINT$$LIST FROM TABLE(EXCELTABLE.GETROWS(NULL,'''',''$$COLS''))';
     
     tdef                 QI_definition_t := ctx_cache(ctx_id).def_cache;
@@ -4840,7 +5174,6 @@ where t.id = :1
     
     cmp_ctx := compile_tdef(ctx_id);
     query := replace(query, '$$COLS', cmp_ctx);
-    --query := replace(query, '$$RANGE', null);
 
     case dml_type
     when DML_INSERT then
@@ -4918,7 +5251,7 @@ where t.id = :1
     stmt := replace(stmt, '$$HINT', hint);
     
     if err_log is not null then
-      stmt := stmt || ' ' || trim(err_log);
+      stmt := stmt || ' ' || validate_errlog(err_log);
     end if;
     
     debug(stmt);
@@ -4951,15 +5284,6 @@ where t.id = :1
   
   end;
   
-  /*
-  procedure closeDMLContext (
-    p_ctx_id in DMLContext
-  )
-  is
-  begin
-    tableClose(p_ctx_id);
-  end;
-  */
 
   procedure mapColumn (
     p_ctx      in DMLContext
