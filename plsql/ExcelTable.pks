@@ -3,7 +3,7 @@ create or replace package ExcelTable is
 
   MIT License
 
-  Copyright (c) 2016-2021 Marc Bleron
+  Copyright (c) 2016-2026 Marc Bleron
 
   Permission is hereby granted, free of charge, to any person obtaining a copy
   of this software and associated documentation files (the "Software"), to deal
@@ -68,6 +68,8 @@ create or replace package ExcelTable is
     Marc Bleron       2023-05-01     Added date style detection for raw cells
     Marc Bleron       2023-09-08     Added NULL ON ERROR clause for data type conversion
                                      Added VARIANT data type
+    Marc Bleron       2026-12-24     Fix : getCursorQuery: p_range escape
+                                     Fix : createDMLStatement: error logging validation
 ====================================================================================== */
 
   -- Read methods  
