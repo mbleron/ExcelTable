@@ -1631,9 +1631,14 @@ create or replace package body ExcelTable is
       c := substr(str, p, 1);
     end;
 
-    procedure put (p_type in pls_integer, p_char in varchar2 default null) is
+    procedure put (
+      p_type     in pls_integer
+    , p_char     in varchar2 default null
+    , p_forceNew in boolean default false
+    ) 
+    is
     begin
-      if tokenIdx is null or tokenList(tokenIdx).type != p_type
+      if p_forceNew or tokenIdx is null or tokenList(tokenIdx).type != p_type
       then
         newToken(p_type);
       end if;
@@ -1661,7 +1666,7 @@ create or replace package body ExcelTable is
         token := tokenList(tokenIdx);
       else
         token := null;
-        token.type := -1; -- T_EOF
+        token.type := T_EOF;
         token.strval := '<EOF>';
         token.pos := length(str) + 1;
       end if;
@@ -1820,9 +1825,9 @@ create or replace package body ExcelTable is
         elsif c = '.' then
           put(T_DOT);
         elsif c = '(' then
-          put(T_LEFT);
+          put(T_LEFT, p_forceNew => true);
         elsif c = ')' then
-          put(T_RIGHT);
+          put(T_RIGHT, p_forceNew => true);
         elsif c in (chr(32), chr(9), chr(10), chr(13)) then
           put(T_SPACE);
         else
